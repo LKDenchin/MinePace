@@ -18,3 +18,7 @@ The launcher installs locked Node dependencies and fetches the Minecraft server 
 python -m unittest discover -s survival -t .
 node --test binding/game/craft-plan.test.js
 ```
+
+The default hierarchical controller asks the model for a validated program of one to six game commands when a strategy fails. It records the executed prefix only after an observed checkpoint or terminal goal. Matching failures can retrieve that program in later episodes. Two unsuccessful repairs trigger a fresh decomposition from the current world state. Four invalid planning responses also trigger a restart. An episode allows two restarts and shares its original step and call budgets throughout.
+
+Pass `--skill-db PATH` to isolate an experiment. The default library is `~/.minepace/skills.sqlite3`. Run `python -m survival.test_repair` to emit the deterministic recovery experiment as JSON.

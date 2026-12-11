@@ -179,6 +179,14 @@ class MilestonePlanner:
             'Return at most 24 milestones. Do not choose individual actions.',
             context, 1800, thinking="disabled", response_timeout=min(self.timeout,45), attempts=1)
 
+    def repair(self, context):
+        return self._request(
+            'Write a bounded Minecraft repair script for the active milestone. Use the '
+            'failure detail, inventory and visible terrain. Return JSON {"actions":[...]} '
+            'with one to six commands from the supplied action schema. Each command has '
+            'an op and its required fields. Use a different approach after a failed script.',
+            dict(context, action_schema=FIELDS), 1000, attempts=1)
+
     def strategy(self, context):
         return self._request(
             'Control Minecraft Java 1.16.5. Work only on the current milestone or its necessary prerequisites. Choose one bounded strategy from menu based on '

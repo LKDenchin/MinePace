@@ -2,6 +2,9 @@
 import re
 from time import monotonic
 
+from .action_protocol import checked_actions
+from .repair import execute_repair, repair_key
+
 MENU = {
     "gather": "Collect visible block drops. Use any_log for wood; target is the source block.",
     "survey": "Scan for the target block, explore until detected.",
@@ -131,7 +134,7 @@ class GoalWatch:
         return steps-self.steps >= 40 or monotonic()-self.time >= 120
 
 
-def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, read_hint=None):
+def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, read_hint=None, library=None):
     state = world.observe()
     history = []
     steps = calls = failures = 0
@@ -146,29 +149,51 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
     last_failure = None
     item_goal = re.fullmatch(r"inventory:([a-z0-9_]+):([1-9][0-9]*)", goal)
 
-    def achieved():
-        inv = state["inventory"]
+    def achieved(observation=None):
+        observation = state if observation is None else observation
+        inv = observation["inventory"]
         if item_goal:
             return inv.get(item_goal[1],0) >= int(item_goal[2])
         if goal.startswith("event:"):
-            return goal.partition(":")[2] in state.get("events",())
+            return goal.partition(":")[2] in observation.get("events",())
         if goal == "wood":
             return any(n.endswith(("_log","_stem")) and c for n,c in inv.items())
         if goal.startswith("dimension:"):
-            return state.get("dimension") in {goal.partition(":")[2], goal.partition(":")[2].removeprefix("the_")}
-        return bool(inv.get(goal) or goal in verified or goal in state.get("events",())
-                    or (goal=="dragon" and "dragon_defeated" in state.get("events",())))
+            return observation.get("dimension") in {goal.partition(":")[2], goal.partition(":")[2].removeprefix("the_")}
+        return bool(inv.get(goal) or goal in verified or goal in observation.get("events",())
+                    or (goal=="dragon" and "dragon_defeated" in observation.get("events",())))
 
     def emit(phase, stage, detail):
         if on_update:
             on_update(dict(phase=phase,stage=stage,detail=detail,steps=steps,
                            planner_calls=calls,inventory=state["inventory"]))
 
+    restarts = 0
+    pending = None
+    repair_failures = 0
+    restart_context = None
+    skipped_keys = set()
+
+    def restart(reason):
+        nonlocal restarts, milestones, current, retries, pending, repair_failures
+        nonlocal recovery, repeated, failures, last_failure, restart_context
+        if restarts >= 2 or not hasattr(planner, "milestones"):
+            return False
+        restarts += 1
+        restart_context = {"reason": reason, "abandoned": milestones, "recent": history[-3:]}
+        history.append({"exit": "restart", "reason": reason, "steps_so_far": steps})
+        milestones, current, retries, pending, repair_failures = None, 0, 0, None, 0
+        recovery, repeated, failures, last_failure = None, 0, 0, None
+        if watch:
+            watch.reset(steps)
+        emit("retrying", goal, "Restarting from observed state")
+        return True
+
     while True:
         if achieved(): status="success"; break
         if state.get("died"): status="died"; break
         if step_limit is not None and steps >= step_limit: status="step_limit"; break
-        if call_limit is not None and calls >= call_limit: status="call_limit"; break
+        if pending is None and call_limit is not None and calls >= call_limit: status="call_limit"; break
         hint = (read_hint() if read_hint else None) or hint
         summary = {k:state[k] for k in ("position","inventory","dimension","health","food","oxygen",
                    "inWater","targets","tools","nearbyEntities","crosshair","below","craftable","events")
@@ -177,11 +202,11 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
             calls += 1
             emit("waiting_for_model",goal,"拆解总任务")
             try:
-                milestones = checked_milestones(planner.milestones({"goal":goal,"state":summary}))
+                milestones = checked_milestones(planner.milestones({"goal":goal,"state":summary,"restart":restart_context,"retry":retries}))
             except (ValueError, TypeError) as error:
                 retries += 1
                 emit("retrying",goal,str(error))
-                if retries >= 4: status="plan_unavailable"; break
+                if retries >= 4 and not restart("invalid_plan"): status="plan_unavailable"; break
             else:
                 retries = 0
                 history.append({"milestones":milestones})
@@ -189,10 +214,62 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
             continue
         while current < len(milestones) and milestone_met(milestones[current],state,verified):
             current += 1
+            pending, repair_failures = None, 0
             failures = repeated = 0
             last_failure = None
         milestone = milestones[current] if current < len(milestones) else None
         context = {"milestone":milestone,"milestone_index":current,"goal":goal,"state":summary,"recent":history[-6:],"operator":hint,"menu":MENU}
+        if hint and pending is not None:
+            pending, repair_failures = None, 0
+            continue
+        if pending is not None:
+            failure = pending
+            key = repair_key(goal, milestone, state, failure)
+            actions = library.find(key) if library and key not in skipped_keys else None
+            source = "library" if actions else "model"
+            receipts = []
+            used = 0
+            if source == "model" and call_limit is not None and calls >= call_limit:
+                status = "call_limit"
+                break
+            if source == "model":
+                calls += 1
+                try:
+                    raw = planner.repair(dict(context, failure=failure))
+                    actions = checked_actions(raw.get("actions") if isinstance(raw, dict) else None)
+                except (ValueError, TypeError) as error:
+                    detail = str(error)
+            def complete(observation):
+                return achieved(observation) or bool(milestone and milestone_met(milestone, observation, verified))
+            if actions:
+                state, used, receipts, hint = execute_repair(
+                    world, state, actions, None if step_limit is None else step_limit - steps,
+                    complete, read_hint)
+                steps += used
+                if watch:
+                    watch.observe(state, steps)
+                detail = receipts[-1]["detail"] if receipts else "interrupted"
+            verified_repair = bool(receipts and receipts[-1]["status"] == "success"
+                                   and not state.get("died") and complete(state))
+            history.append({"exit": "repair_verified" if verified_repair else "repair_failed",
+                            "source": source, "failure": failure.copy(), "actions": actions,
+                            "receipts": receipts, "steps": used, "detail": detail})
+            if verified_repair:
+                if library and source == "model" and (not milestone or milestone_met(milestone, state, verified)):
+                    library.remember(key, actions[:len(receipts)])
+                pending, repair_failures = None, 0
+            elif hint or state.get("died") or (step_limit is not None and steps >= step_limit):
+                pending = None
+            else:
+                skipped_keys.add(key)
+                repair_failures += 1
+                pending = dict(failure, last_repair=detail)
+                if repair_failures >= 2:
+                    if not restart("two_failed_repairs"):
+                        status = "no_progress_stall"
+                        break
+                    state = world.observe()
+            continue
         if recovery:
             context["recovery"] = recovery
         if retries:
@@ -211,7 +288,7 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
             retries += 1
             emit("retrying",goal,"规划请求重试 " + str(retries) + " · " + str(error))
             state = world.observe()
-            if retries >= 4: status="plan_unavailable"; break
+            if retries >= 4 and not restart("invalid_plan"): status="plan_unavailable"; break
             continue
         retries = 0
         recovery = None
@@ -286,6 +363,14 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
         history.append(dict(strategy=d,milestone=milestone,exit=reason,detail=detail,steps=steps-first,
                             seconds=round(monotonic()-start,1),origin=start_pos,
                             destination=state.get("position"),inventory_delta=delta))
+        if hasattr(planner, "repair") and (reason in {
+            "blocked", "tool_reserve", "target_absent", "no_local_progress", "risk",
+            "goal_progress_review", "time_budget"
+        } or (reason in {"strategy_budget", "operation_complete", "depth_reached"} and
+              not delta and start_pos == state.get("position") and not achieved() and
+              not (milestone and milestone_met(milestone, state, verified)))):
+            pending = {"strategy": d["strategy"], "target": d["target"], "reason": reason, "detail": detail}
+            continue
         signature = (d["strategy"], d["target"], reason, detail)
         repeated = repeated + 1 if not delta and signature == last_failure and reason in (
             "blocked","tool_reserve","target_absent","no_local_progress") else 0
@@ -298,5 +383,5 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
         if repeated >= 4:
             status="no_progress_stall"; break
         failures = failures+1 if steps==first and not hint else 0
-        if failures>=6: status="no_progress_stall"; break
-    return dict(status=status,inventory=state["inventory"],steps=steps,planner_calls=calls,trace=history)
+        if failures>=6 and not restart("stalled_decisions"): status="no_progress_stall"; break
+    return dict(status=status,inventory=state["inventory"],steps=steps,planner_calls=calls,restarts=restarts,trace=history)

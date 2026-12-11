@@ -4,6 +4,7 @@ import json
 import os
 import time
 from pathlib import Path
+from .repair import RepairLibrary
 from .strategy import run_strategy
 from .actions import run_actions
 from .operator_input import instruction_reader
@@ -27,6 +28,7 @@ def main():
     parser.add_argument("--username", default="MinePace")
     parser.add_argument("--model", default=os.getenv("MINEPACE_MODEL","deepseek-flash"))
     parser.add_argument("--base-url", default=os.getenv("MINEPACE_BASE_URL"))
+    parser.add_argument("--skill-db", type=Path, default=Path.home() / ".minepace" / "skills.sqlite3")
     parser.add_argument("--goal", default="diamond")
     parser.add_argument("--mode", choices=["hierarchical","plan", "program"], default="hierarchical",
                         help="plan: fixed route + local skills, model only on stall; "
@@ -118,7 +120,7 @@ def main():
                 def hint_reader():
                     return world.read_chat_hint() or (file_reader() if file_reader else None)
             if args.mode == "hierarchical":
-                report = run_strategy(world,planner,args.goal,steps,calls,on_update, hint_reader)
+                report = run_strategy(world,planner,args.goal,steps,calls,on_update, hint_reader, RepairLibrary(args.skill_db))
             elif args.mode == "plan":
                 report = run_plan(world,planner,goal=args.goal,call_limit=calls,
                                   on_update=on_update if (args.hud or args.progress) else None,
