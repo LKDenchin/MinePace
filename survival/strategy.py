@@ -244,7 +244,7 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
             if actions:
                 state, used, receipts, hint = execute_repair(
                     world, state, actions, None if step_limit is None else step_limit - steps,
-                    complete, read_hint)
+                    complete, read_hint, verified)
                 steps += used
                 if watch:
                     watch.observe(state, steps)
@@ -257,6 +257,7 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
             if verified_repair:
                 if library and source == "model" and (not milestone or milestone_met(milestone, state, verified)):
                     library.remember(key, actions[:len(receipts)])
+                    skipped_keys.discard(key)
                 pending, repair_failures = None, 0
             elif hint or state.get("died") or (step_limit is not None and steps >= step_limit):
                 pending = None

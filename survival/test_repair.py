@@ -94,6 +94,16 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual((limited["steps"], limited["status"]), (3, "step_limit"))
         self.assertFalse(any(e.get("exit") == "repair_verified" for e in limited["trace"]))
 
+    def test_placement_receipt_stops_repair_at_verified_prefix(self):
+        from .repair import execute_repair
+        class Builder:
+            def atomic(self, cmd):
+                return dict(inventory={}, status="success", steps=1, detail="Placed furnace")
+        evidence = set()
+        _, used, _, _ = execute_repair(Builder(), {"inventory": {}}, [{"op":"place"}, {"op":"inspect"}],
+                4, lambda _: "place:furnace" in evidence, None, evidence)
+        self.assertEqual(used, 1)
+
     def test_invalid_decompositions_are_bounded(self):
         planner = FixedPlanner(route_for(1), "clean")
         planner.milestones = lambda _: {}

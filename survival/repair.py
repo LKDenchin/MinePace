@@ -29,7 +29,7 @@ def repair_key(goal, milestone, state, failure):
                        failure["target"], failure["reason"]], sort_keys=True)
 
 
-def execute_repair(world, state, actions, remaining, complete, read_hint):
+def execute_repair(world, state, actions, remaining, complete, read_hint, verified):
     receipts = []
     used = 0
     hint = None
@@ -43,6 +43,10 @@ def execute_repair(world, state, actions, remaining, complete, read_hint):
         used += result["steps"]
         state = result if "inventory" in result else world.observe()
         receipts.append({"op": command["op"], "status": result["status"], "detail": result.get("detail", "")})
+        if command["op"] == "place" and result["status"] == "success":
+            detail = result.get("detail", "")
+            if detail.startswith("Placed "):
+                verified.add("place:" + detail[7:])
         if result["status"] != "success":
             break
     return state, used, receipts, hint
