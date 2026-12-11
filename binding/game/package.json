@@ -1,0 +1,14 @@
+{
+  "name": "minepace-mineflayer-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local line-JSON Mineflayer block-ray observation and action adapter",
+  "main": "bridge.js",
+  "scripts": {
+    "start": "node bridge.js"
+  },
+  "dependencies": {
+    "mineflayer": "^4.26.0",
+    "mineflayer-pathfinder": "2.4.5"
+  }
+}

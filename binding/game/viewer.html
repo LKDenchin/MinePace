@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>MinePace 游戏观察</title>
+    <style type="text/css">
+      html {
+        overflow: hidden;
+      }
+
+      html, body {
+        height: 100%;
+
+        margin: 0;
+        padding: 0;
+      }
+
+      canvas {
+        height: 100%;
+        width: 100%;
+        font-size: 0;
+
+        margin: 0;
+        padding: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <script type="text/javascript" src="index.js"></script>
+    <aside id="minepace-inventory" style="position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#151b23ee;color:white;padding:12px 18px;border-radius:8px;font:15px system-ui;z-index:999;max-width:90%">正在读取库存</aside>
+    <script>
+      const inventoryPanel = document.getElementById('minepace-inventory');
+      const materials = {oak:'橡木', dark_oak:'深色橡木', spruce:'云杉', birch:'白桦', jungle:'丛林木', acacia:'金合欢木', crimson:'绯红', warped:'诡异'};
+      const names = {crafting_table:'工作台', stick:'木棍', wooden_pickaxe:'木镐', wooden_axe:'木斧', stone_pickaxe:'石镐', stone_axe:'石斧', cobblestone:'圆石', stone:'石头', dirt:'泥土', sand:'沙子', coal:'煤炭', charcoal:'木炭', furnace:'熔炉', iron_ore:'铁矿石', iron_ingot:'铁锭', raw_iron:'粗铁', apple:'苹果', torch:'火把', iron_pickaxe:'铁镐', diamond:'钻石', diamond_pickaxe:'钻石镐', obsidian:'黑曜石', flint_and_steel:'打火石', blaze_rod:'烈焰棒', ender_pearl:'末影珍珠', ender_eye:'末影之眼', bread:'面包'};
+      function itemName(name) {
+        if (names[name]) return names[name];
+        const match = name.match(/^(.+)_(log|planks|stem|sapling)$/);
+        if (match && materials[match[1]]) return materials[match[1]] + ({log:'原木', planks:'木板', stem:'菌柄', sapling:'树苗'})[match[2]];
+        return '物品（' + name + '）';
+      }
+      async function refreshInventory() {
+        try {
+          const state = await (await fetch('minepace-inventory.json', {cache:'no-store'})).json();
+          const items = Object.entries(state.items).map(([name,count]) => itemName(name)+' × '+count).join(' · ');
+          const stale = state.phase !== 'finished' && state.updated_at && Date.now() - state.updated_at > 60000;
+          inventoryPanel.textContent = (stale ? '状态超过一分钟未更新｜' : '') + (state.label || '库存').replace(/Unlimited run \| calls (\d+) \| inventory/i,'无上限测试｜调用 $1 次｜库存').replace(/Tools test \| calls (\d+) \| inventory/i,'工具测试｜调用 $1 次｜库存') + '　' + (items || '空');
+        } catch { inventoryPanel.textContent = "观察服务未连接"; }
+      }
+      refreshInventory();
+      setInterval(refreshInventory, 1500);
+    </script>
+  </body>
+</html>
