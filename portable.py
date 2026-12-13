@@ -66,7 +66,7 @@ def run():
     (directory / "eula.txt").write_text("eula=true\n", encoding="ascii")
     (directory / "server.properties").write_text(
         f"server-ip=127.0.0.1\nserver-port={args.port}\nlevel-seed={args.seed}\n"
-        "online-mode=false\nspawn-protection=0\ndifficulty=easy\nview-distance=6\n",
+        "online-mode=false\nspawn-protection=0\ndifficulty=peaceful\nview-distance=6\n",
         encoding="ascii")
     with (directory / "server.log").open("wb") as log:
         server = subprocess.Popen([java, "-Xms1G", "-Xmx2G", "-jar", str(jar), "nogui"],

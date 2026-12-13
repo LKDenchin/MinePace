@@ -2,8 +2,9 @@
 import re
 from time import monotonic
 
-from .action_protocol import checked_actions
-from .repair import execute_repair, repair_key
+from .action_protocol import REPAIR_FIELDS, checked_actions
+from .grounding import DROPS, resource_plan, bind_strategy
+from .repair import bind_materials, execute_repair, repair_key
 
 MENU = {
     "gather": "Collect visible block drops. Use any_log for wood; target is the source block.",
@@ -27,6 +28,8 @@ def decision(raw):
     if not isinstance(raw, dict) or raw.get("strategy") not in MENU:
         raise ValueError("choose a strategy from menu")
     d = dict(raw)
+    d.pop("excavate_visible", None)
+    d.pop("batch", None)
     for name, default in (("target","stone"),("fuel","coal"),("output","iron_ingot")):
         d.setdefault(name, default)
         if not isinstance(d[name], str) or not IDENT.fullmatch(d[name]):
@@ -54,6 +57,11 @@ def branch_heading(d, i):
 
 def commands(d,i):
     s,t = d["strategy"],d["target"]
+    if s == "harvest" and d.get("excavate_visible"):
+        # Probe once before entering a short extraction loop. The game client
+        # re-scans and selects a reachable, unsupported face on every iteration.
+        probe = [{"op": "scan", "block": t}] if i == 0 else []
+        return probe + [{"op": "excavate", "target": t, "level": d["level"]}]
     if s == "harvest":
         return [{"op":"scan","block":t},{"op":"navigate","target":"nearest"},
                 {"op":"dig","target":"nearest"},{"op":"pickup"}]
@@ -67,7 +75,7 @@ def commands(d,i):
     if s == "craft":
         return [{"op":"craft","item":t,"table":True}]
     if s == "smelt":
-        return [{"op":"smelt","item":t,"fuel":d["fuel"],"count":1}]
+        return [{"op":"smelt","item":t,"fuel":d["fuel"],"count":d.get("batch", 1)}]
     if s == "gather":
         return [{"op":"gather","target":t}]
     return [{"op":s}]
@@ -134,9 +142,25 @@ class GoalWatch:
         return steps-self.steps >= 40 or monotonic()-self.time >= 120
 
 
+def repair_progress(before, after, item, actions):
+    """An acquired unit or productive descent can justify another short script."""
+    if not actions or not item or item["kind"] != "inventory":
+        return False
+    target = item["target"]
+    if after["inventory"].get(target, 0) > before["inventory"].get(target, 0):
+        return True
+    if target not in ("cobblestone", "iron_ore", "diamond", "coal"):
+        return False
+    old_y = before.get("position", {}).get("y", 0)
+    new_y = after.get("position", {}).get("y", old_y)
+    return new_y >= 5 and new_y < old_y and any(a["op"] in ("stair", "excavate") for a in actions)
+
+
 def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, read_hint=None, library=None):
     state = world.observe()
     history = []
+    grounded = getattr(planner, "ground_recipes", False)
+    constrained = False
     steps = calls = failures = 0
     hint = None
     verified = set()
@@ -193,7 +217,9 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
         if achieved(): status="success"; break
         if state.get("died"): status="died"; break
         if step_limit is not None and steps >= step_limit: status="step_limit"; break
-        if pending is None and call_limit is not None and calls >= call_limit: status="call_limit"; break
+        if milestones is None and call_limit is not None and calls >= call_limit:
+            status = "call_limit"
+            break
         hint = (read_hint() if read_hint else None) or hint
         summary = {k:state[k] for k in ("position","inventory","dimension","health","food","oxygen",
                    "inWater","targets","tools","nearbyEntities","crosshair","below","craftable","events")
@@ -209,7 +235,11 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
                 if retries >= 4 and not restart("invalid_plan"): status="plan_unavailable"; break
             else:
                 retries = 0
-                history.append({"milestones":milestones})
+                proposal = milestones
+                if grounded:
+                    milestones = resource_plan(goal, state, proposal)
+                    constrained = milestones is not proposal
+                history.append({"milestones": milestones, "proposal": proposal})
             state = world.observe()
             continue
         while current < len(milestones) and milestone_met(milestones[current],state,verified):
@@ -218,7 +248,14 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
             failures = repeated = 0
             last_failure = None
         milestone = milestones[current] if current < len(milestones) else None
+        if (constrained and milestones[-1]["target"] == "torch" and state["inventory"].get("coal")
+                and milestone and milestone["target"] in ("furnace", "charcoal", "cobblestone")):
+            milestones = milestones[:current] + [milestones[-1]]
+            milestone = milestones[current]
+            pending, repair_failures = None, 0
         context = {"milestone":milestone,"milestone_index":current,"goal":goal,"state":summary,"recent":history[-6:],"operator":hint,"menu":MENU}
+        if constrained:
+            context["remaining_route"] = milestones[current:]
         if hint and pending is not None:
             pending, repair_failures = None, 0
             continue
@@ -226,6 +263,8 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
             failure = pending
             key = repair_key(goal, milestone, state, failure)
             actions = library.find(key) if library and key not in skipped_keys else None
+            actions = bind_materials(actions, state, milestone)
+            before_repair = state
             source = "library" if actions else "model"
             receipts = []
             used = 0
@@ -236,7 +275,7 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
                 calls += 1
                 try:
                     raw = planner.repair(dict(context, failure=failure))
-                    actions = checked_actions(raw.get("actions") if isinstance(raw, dict) else None)
+                    actions = checked_actions(raw.get("actions") if isinstance(raw, dict) else None, REPAIR_FIELDS)
                 except (ValueError, TypeError) as error:
                     detail = str(error)
             def complete(observation):
@@ -248,11 +287,12 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
                 steps += used
                 if watch:
                     watch.observe(state, steps)
-                detail = receipts[-1]["detail"] if receipts else "interrupted"
+                detail = receipts[-1]["detail"] if receipts else "no valid target or interrupted"
             verified_repair = bool(receipts and receipts[-1]["status"] == "success"
                                    and not state.get("died") and complete(state))
+            advanced = repair_progress(before_repair, state, milestone, actions[:len(receipts)] if actions else [])
             history.append({"exit": "repair_verified" if verified_repair else "repair_failed",
-                            "source": source, "failure": failure.copy(), "actions": actions,
+                            "source": source, "progress": advanced, "failure": failure.copy(), "actions": actions,
                             "receipts": receipts, "steps": used, "detail": detail})
             if verified_repair:
                 if library and source == "model" and (not milestone or milestone_met(milestone, state, verified)):
@@ -263,8 +303,8 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
                 pending = None
             else:
                 skipped_keys.add(key)
-                repair_failures += 1
-                pending = dict(failure, last_repair=detail)
+                repair_failures = 0 if advanced else repair_failures + 1
+                pending = dict(failure, last_repair=detail, progress=advanced)
                 if repair_failures >= 2:
                     if not restart("two_failed_repairs"):
                         status = "no_progress_stall"
@@ -275,11 +315,24 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
             context["recovery"] = recovery
         if retries:
             context["retry"] = retries
-        calls += 1
-        emit("waiting_for_model",goal,"选择策略")
+        # A grounded inventory conversion needs no second model decision.
+        # Mining and unfamiliar goals still need an observed-state proposal.
+        local = constrained and milestone and milestone["target"] not in DROPS and not hint
+        if not local and call_limit is not None and calls >= call_limit:
+            status = "call_limit"
+            break
         try:
-            response = planner.strategy(context)
+            if local:
+                response = bind_strategy({"milestone_index": current, "strategy": "gather",
+                                          "target": "any_log", "reflection": "Resolve resource deficit",
+                                          "source": "resource_plan"}, milestone, state)
+            else:
+                calls += 1
+                emit("waiting_for_model", goal, "选择策略")
+                response = planner.strategy(context)
             d = decision(response)
+            if local and d["strategy"] == "smelt":
+                d["batch"] = min(2, d["count"])
             if hasattr(planner,"milestones") and (
                 type(d.get("milestone_index")) is not int or d["milestone_index"] != current
             ):
@@ -291,6 +344,11 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
             state = world.observe()
             if retries >= 4 and not restart("invalid_plan"): status="plan_unavailable"; break
             continue
+        if constrained and not hint and milestone and not local:
+            bound = bind_strategy(d, milestone, state)
+            if (d["strategy"], d["target"]) != (bound["strategy"], bound["target"]):
+                bound["proposal"] = {"strategy": d["strategy"], "target": d["target"]}
+            d = bound
         retries = 0
         recovery = None
         hint = None
@@ -364,6 +422,8 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
         history.append(dict(strategy=d,milestone=milestone,exit=reason,detail=detail,steps=steps-first,
                             seconds=round(monotonic()-start,1),origin=start_pos,
                             destination=state.get("position"),inventory_delta=delta))
+        if (local or (constrained and d["strategy"] == "cave")) and reason == "strategy_budget" and not delta:
+            reason = "no_local_progress"
         if hasattr(planner, "repair") and (reason in {
             "blocked", "tool_reserve", "target_absent", "no_local_progress", "risk",
             "goal_progress_review", "time_budget"

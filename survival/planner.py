@@ -6,10 +6,12 @@ from urllib.error import HTTPError
 from http.client import IncompleteRead
 from urllib.request import Request, urlopen
 
-from .action_protocol import FIELDS
+from .action_protocol import FIELDS, REPAIR_FIELDS
 
 
 class MilestonePlanner:
+    ground_recipes = True
+
     def __init__(self, model, base_url, timeout=None):
         if not model:
             raise ValueError("a fixed model identifier is required")
@@ -180,12 +182,32 @@ class MilestonePlanner:
             context, 1800, thinking="disabled", response_timeout=min(self.timeout,45), attempts=1)
 
     def repair(self, context):
+        schema = REPAIR_FIELDS
+        active = context.get("milestone") or {}
+        source = context.get("failure", {}).get("target")
+        if (active.get("target") in ("cobblestone", "iron_ore", "coal", "diamond")
+                and source in ("stone", "iron_ore", "coal_ore", "diamond_ore")
+                and context["failure"]["reason"] in ("target_absent", "blocked")
+                and context["state"].get("tools")):
+            schema = {name: REPAIR_FIELDS[name] for name in ("excavate", "retreat", "explore")}
+            last = context["failure"].get("last_repair", context["failure"].get("detail", ""))
+            if any(phrase in last for phrase in ("No safe", "stable dry", "obstructed", "arrival")):
+                hint = "Change sites with explore first. Then retry excavation from stable dry ground."
+            else:
+                hint = ("Choose a short sequence of excavate commands targeting " + source +
+                        ". Each checks reachable faces before tunneling. Stop on completion.")
+            context = dict(context, mining_hint=hint)
         return self._request(
             'Write a bounded Minecraft repair script for the active milestone. Use the '
             'failure detail, inventory and visible terrain. Return JSON {"actions":[...]} '
             'with one to six commands from the supplied action schema. Each command has '
-            'an op and its required fields. Use a different approach after a failed script.',
-            dict(context, action_schema=FIELDS), 1000, attempts=1)
+            'an op and its required fields. Never address a target after an empty scan. '
+            'When mining with a suitable pickaxe and no viable target, use up to six consecutive '
+            'excavate actions. Each gathers a reachable matching block or cuts one safe stair '
+            'towards level, then a horizontal tunnel. For cobblestone use target stone and level 11. '
+            'For iron use iron_ore and level 32. Do not dig the supporting block. '
+            'For logs and recipes check the actual wood species. Change approach after a stalled script.',
+            dict(context, action_schema=schema), 1000, attempts=1)
 
     def strategy(self, context):
         return self._request(

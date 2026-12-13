@@ -1277,7 +1277,7 @@ async function atomic(command) {
         // Only divert for ore already within interaction range. Distant
         // exposed veins can be handled by normal scan/navigation on recovery.
         for (const target of observedTargets.slice()) {
-          if (!visibleHit(target.position)) continue;
+          if (supportsPlayer(target) || !visibleHit(target.position)) continue;
           try {
             const detail = await atomic({ op: 'dig', target: target.id });
             try {

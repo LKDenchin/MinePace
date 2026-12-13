@@ -12,14 +12,17 @@ FIELDS = {
 }
 
 
-def checked_actions(value):
+REPAIR_FIELDS = {**FIELDS, "excavate": {"target": "string", "level": "integer"}}
+
+
+def checked_actions(value, schema=FIELDS):
     if not isinstance(value,list) or not 1 <= len(value) <= 6:
         raise ValueError("actions must be a list of one to six objects")
     for index, action in enumerate(value,1):
         op = action.get("op") if isinstance(action,dict) else None
-        if not isinstance(op,str) or op not in FIELDS:
+        if not isinstance(op,str) or op not in schema:
             raise ValueError(f"action {index}: unknown op")
-        fields = FIELDS[op]
+        fields = schema[op]
         if set(action) != {"op", *fields}:
             raise ValueError(f"action {index} ({op}): expected fields {', '.join(fields) or 'none'}")
         for name, kind in fields.items():
@@ -33,6 +36,8 @@ def checked_actions(value):
                 valid = type(arg) is bool
             else:
                 valid = isinstance(arg,str) and bool(re.fullmatch(r"[a-z0-9_]{1,64}",arg))
+            if name == "level":
+                valid = type(arg) is int and 5 <= arg <= 250
             if not valid:
                 raise ValueError(f"action {index} ({op}): invalid {name}")
     return value
