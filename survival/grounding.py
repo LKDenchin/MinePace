@@ -149,3 +149,12 @@ def bind_strategy(choice, item, state):
             remaining = max(1, item["count"] - stock.get(target, 0))
             result.update(strategy="smelt", target=source, output=target, fuel=fuel, count=min(remaining, 2))
     return result
+
+def spare_tools(state):
+    """Use leftover material while a freshly used workbench is within reach."""
+    stock = state["inventory"]
+    planks = sum(n for k, n in stock.items() if k.endswith("_planks"))
+    logs = sum(n for k, n in stock.items() if k.endswith(("_log", "_stem")))
+    sticks = stock.get("stick", 0) + 4 * ((planks + 4 * logs) // 2)
+    held = stock.get("stone_pickaxe", 0)
+    return min(max(0, 4 - held), stock.get("cobblestone", 0) // 3, sticks // 2)

@@ -191,7 +191,10 @@ class MilestonePlanner:
                 and context["state"].get("tools")):
             schema = {name: REPAIR_FIELDS[name] for name in ("excavate", "retreat", "explore")}
             last = context["failure"].get("last_repair", context["failure"].get("detail", ""))
-            if "Pickup has not been observed" in last and source == "stone":
+            if source in ("diamond_ore", "iron_ore") and any(
+                    word in last for word in ("No safe", "stable dry", "obstructed", "arrival")):
+                hint = "Retreat to a dry landing and explore for a different face before resuming excavation."
+            elif "Pickup has not been observed" in last and source == "stone":
                 schema = {"stair": REPAIR_FIELDS["stair"], "explore": REPAIR_FIELDS["explore"]}
                 hint = "Use safe stair steps to break and collect stone while moving into the opened cells."
             elif any(phrase in last for phrase in ("No safe", "stable dry", "obstructed", "arrival")):
@@ -208,7 +211,8 @@ class MilestonePlanner:
             'When mining with a suitable pickaxe and no viable target, use up to six consecutive '
             'excavate actions. Each gathers a reachable matching block or cuts one safe stair '
             'towards level, then a horizontal tunnel. For cobblestone use target stone and level 11. '
-            'For iron use iron_ore and level 32. Do not dig the supporting block. '
+            'For iron use iron_ore and level 32. For diamond use diamond_ore and level 11. '
+            'Do not dig the supporting block. '
             'For logs and recipes check the actual wood species. Change approach after a stalled script.',
             dict(context, action_schema=schema), 1000, attempts=1)
 

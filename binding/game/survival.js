@@ -1117,7 +1117,13 @@ async function removeObstruction(block) {
 
 async function selectHarvestTool(block) {
   const allowed = bot.registry.blocks[block.type]?.harvestTools;
-  if (!allowed || allowed[bot.heldItem?.type]) return;
+  if (!allowed) return;
+  // Save the last high-tier tool for blocks that require it.
+  if (bot.heldItem?.name !== 'stone_pickaxe' && bot.inventory.items().some(item => item.name === 'iron_pickaxe')) {
+    const spare = bot.inventory.items().find(item => item.name === 'stone_pickaxe' && allowed[item.type]);
+    if (spare) return bot.equip(spare, 'hand');
+  }
+  if (allowed[bot.heldItem?.type]) return;
   const usable = bot.inventory.items().filter(item => allowed[item.type]);
   if (!usable.length) {
     const names = Object.keys(allowed).map(id => bot.registry.items[id]?.name).filter(Boolean);
@@ -1166,10 +1172,15 @@ async function excavate({ horizontal = false, continuous = false, headingOverrid
         });
     });
   });
+  // A shaft can end above a cave or water. Try a dry lateral landing with
+  // the same clearance checks before asking the planner to abandon the site.
+  if (!route && continuous && !horizontal && headingOverride === null) {
+    return excavate({horizontal: true, continuous: true});
+  }
   if (!route) throw new Error('No safe ' + (horizontal ? 'horizontal tunnel' : 'stair') +
     ' direction here; move to a new dry excavation site');
   const {front, positions, destination, heading} = route;
-  if (horizontal) tunnelLandings.add(dimension() + ':' + feet);
+  if (continuous) tunnelLandings.add(dimension() + ':' + feet);
   for (const point of positions) {
     const block = bot.blockAt(point);
     if (block.boundingBox === 'empty') continue;

@@ -3,7 +3,7 @@ import re
 from time import monotonic
 
 from .action_protocol import REPAIR_FIELDS, checked_actions
-from .grounding import DROPS, resource_plan, bind_strategy
+from .grounding import DROPS, resource_plan, bind_strategy, spare_tools
 from .repair import bind_materials, execute_repair, repair_key, valid_target
 
 MENU = {
@@ -197,6 +197,7 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
     repair_failures = 0
     restart_context = None
     skipped_keys = set()
+    tunnel_cells = set()
 
     def restart(reason):
         nonlocal restarts, milestones, current, retries, pending, repair_failures
@@ -293,6 +294,13 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
             verified_repair = bool(receipts and receipts[-1]["status"] == "success"
                                    and not state.get("died") and complete(state))
             advanced = repair_progress(before_repair, state, milestone, actions[:len(receipts)] if actions else [])
+            if (milestone and milestone["target"] in ("iron_ore", "diamond", "coal")
+                    and any(r["detail"] == "Extended horizontal tunnel one block" for r in receipts)):
+                position = state.get("position", {})
+                cell = (state.get("dimension"), *(position.get(axis) for axis in "xyz"))
+                if cell not in tunnel_cells and position != before_repair.get("position"):
+                    tunnel_cells.add(cell)
+                    advanced = True
             history.append({"exit": "repair_verified" if verified_repair else "repair_failed",
                             "source": source, "progress": advanced, "failure": failure.copy(), "actions": actions,
                             "receipts": receipts, "steps": used, "detail": detail})
@@ -436,6 +444,25 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
         history.append(dict(strategy=d,milestone=milestone,exit=reason,detail=detail,steps=steps-first,
                             seconds=round(monotonic()-start,1),origin=start_pos,
                             destination=state.get("position"),inventory_delta=delta))
+        # Carry spare low-tier picks before leaving the workbench. Every craft
+        # consumes one command. A failed optional craft never blocks the route.
+        if (constrained and d["strategy"] == "craft" and delta.get("iron_pickaxe", 0) > 0
+                and milestones[-1]["target"] == "diamond" and not achieved()):
+            for _ in range(spare_tools(state)):
+                if state.get("died") or (step_limit is not None and steps >= step_limit):
+                    break
+                if read_hint:
+                    hint = read_hint()
+                    if hint:
+                        break
+                tool = {"op": "craft", "item": "stone_pickaxe", "table": True}
+                receipt = world.atomic(tool)
+                steps += receipt["steps"]
+                state = receipt if "inventory" in receipt else world.observe()
+                history.append({"exit": "tool_reserve_craft", "steps": receipt["steps"],
+                                "status": receipt["status"], "detail": receipt.get("detail", "")})
+                if receipt["status"] != "success" or not receipt["steps"]:
+                    break
         if hasattr(planner, "repair") and (reason in {
             "blocked", "tool_reserve", "target_absent", "no_local_progress", "risk",
             "goal_progress_review", "time_budget"

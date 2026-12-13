@@ -166,3 +166,42 @@ class GroundingTests(unittest.TestCase):
         result = run_strategy(Stack(), Planner(), "inventory:cobblestone:2", 3, 2, library=Library())
         self.assertEqual((result["status"], result["steps"], result["planner_calls"]), ("success", 3, 2))
         self.assertEqual(result["trace"][-1]["source"], "library")
+
+    def test_spare_tool_budget_uses_leftovers(self):
+        from .grounding import spare_tools
+        self.assertEqual(spare_tools({"inventory": {"cobblestone": 15}}), 0)
+        self.assertEqual(spare_tools({"inventory": {"cobblestone": 6, "birch_log": 1}}), 2)
+        self.assertEqual(spare_tools({"inventory": {"stone_pickaxe": 3, "stick": 4, "cobblestone": 8}}), 1)
+
+    def test_horizontal_search_resumes_only_on_new_landings(self):
+        class Search:
+            ground_recipes = True
+
+            def milestones(self, context):
+                return {"milestones": [milestone("diamond")]}
+
+            def strategy(self, context):
+                return dict(milestone_index=0, strategy="harvest", target="diamond_ore",
+                            reflection="Find visible ore")
+
+            def repair(self, context):
+                return {"actions": [dict(op="excavate", target="diamond_ore", level=11)]}
+
+        class Tunnel:
+            x = 0
+
+            def observe(self):
+                inv = {"iron_pickaxe": 1}
+                if self.x == 4:
+                    inv["diamond"] = 1
+                return dict(inventory=inv, position=dict(x=self.x, y=11, z=0),
+                            tools=[dict(name="iron_pickaxe", remaining=80)], dimension="overworld")
+
+            def atomic(self, command):
+                if command["op"] == "excavate":
+                    self.x += 1
+                return dict(self.observe(), steps=1, status="success", matches=0,
+                            detail="Extended horizontal tunnel one block")
+
+        report = run_strategy(Tunnel(), Search(), "diamond", 8, 8)
+        self.assertEqual((report["status"], report["steps"], report["restarts"]), ("success", 5, 0))
