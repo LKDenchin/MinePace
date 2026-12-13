@@ -127,3 +127,42 @@ class GroundingTests(unittest.TestCase):
         self.assertIn("explore first", prompt["mining_hint"])
         self.assertIn("excavate", prompt["action_schema"])
         self.assertNotIn("dig", prompt["action_schema"])
+
+    def test_do_not_dispatch_dig_on_supporting_block(self):
+        from .repair import valid_target
+        state = {"position": dict(x=-169.7, y=59, z=207.7),
+                 "targets": [{"id": "b12", "position": dict(x=-170, y=58, z=207)}]}
+        self.assertFalse(valid_target(dict(op="dig", target="nearest"), state))
+        self.assertTrue(valid_target(dict(op="navigate", target="b12"), state))
+        state["position"]["x"] += 2
+        self.assertTrue(valid_target(dict(op="dig", target="b12"), state))
+
+    def test_productive_replay_can_continue_once(self):
+        class Planner:
+            def milestones(self, context):
+                return {"milestones": [milestone("cobblestone", 2)]}
+
+            def strategy(self, context):
+                return dict(milestone_index=0, strategy="harvest", target="stone", reflection="mine")
+
+            def repair(self, context):
+                raise AssertionError("call budget exhausted")
+
+        class Stack:
+            count = 0
+
+            def observe(self):
+                return {"inventory": {"cobblestone": self.count}, "targets": []}
+
+            def atomic(self, command):
+                if command["op"] == "excavate":
+                    self.count += 1
+                return dict(self.observe(), matches=0, steps=1, status="success")
+
+        class Library:
+            def find(self, key):
+                return [dict(op="excavate", target="stone", level=11)]
+
+        result = run_strategy(Stack(), Planner(), "inventory:cobblestone:2", 3, 2, library=Library())
+        self.assertEqual((result["status"], result["steps"], result["planner_calls"]), ("success", 3, 2))
+        self.assertEqual(result["trace"][-1]["source"], "library")

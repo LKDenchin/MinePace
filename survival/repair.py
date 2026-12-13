@@ -47,7 +47,16 @@ def valid_target(command, state):
     if "targets" not in state:
         return state.get("matches") != 0
     target = command["target"]
-    return any(target in ("nearest", obj["id"]) for obj in state["targets"])
+    candidate = next((obj for obj in state["targets"] if target in ("nearest", obj["id"])), None)
+    if candidate is None:
+        return False
+    if command["op"] != "dig" or "position" not in state or "position" not in candidate:
+        return True
+    feet, block = state["position"], candidate["position"]
+    # Mirror the client footprint before dispatch, including straddled blocks.
+    supporting = (abs(feet["y"] - block["y"] - 1) < 0.2 and
+                  all(-0.29 < feet[axis] - block[axis] < 1.29 for axis in ("x", "z")))
+    return not supporting
 
 
 def execute_repair(world, state, actions, remaining, complete, read_hint, verified):

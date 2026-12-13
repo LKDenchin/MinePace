@@ -187,11 +187,14 @@ class MilestonePlanner:
         source = context.get("failure", {}).get("target")
         if (active.get("target") in ("cobblestone", "iron_ore", "coal", "diamond")
                 and source in ("stone", "iron_ore", "coal_ore", "diamond_ore")
-                and context["failure"]["reason"] in ("target_absent", "blocked")
+                and context["failure"]["reason"] in ("target_absent", "blocked", "no_local_progress")
                 and context["state"].get("tools")):
             schema = {name: REPAIR_FIELDS[name] for name in ("excavate", "retreat", "explore")}
             last = context["failure"].get("last_repair", context["failure"].get("detail", ""))
-            if any(phrase in last for phrase in ("No safe", "stable dry", "obstructed", "arrival")):
+            if "Pickup has not been observed" in last and source == "stone":
+                schema = {"stair": REPAIR_FIELDS["stair"], "explore": REPAIR_FIELDS["explore"]}
+                hint = "Use safe stair steps to break and collect stone while moving into the opened cells."
+            elif any(phrase in last for phrase in ("No safe", "stable dry", "obstructed", "arrival")):
                 hint = "Change sites with explore first. Then retry excavation from stable dry ground."
             else:
                 hint = ("Choose a short sequence of excavate commands targeting " + source +

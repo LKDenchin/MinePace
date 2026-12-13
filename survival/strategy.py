@@ -4,7 +4,7 @@ from time import monotonic
 
 from .action_protocol import REPAIR_FIELDS, checked_actions
 from .grounding import DROPS, resource_plan, bind_strategy
-from .repair import bind_materials, execute_repair, repair_key
+from .repair import bind_materials, execute_repair, repair_key, valid_target
 
 MENU = {
     "gather": "Collect visible block drops. Use any_log for wood; target is the source block.",
@@ -287,7 +287,9 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
                 steps += used
                 if watch:
                     watch.observe(state, steps)
-                detail = receipts[-1]["detail"] if receipts else "no valid target or interrupted"
+                detail = receipts[-1]["detail"] if receipts else "interrupted"
+                if len(receipts) < len(actions) and not valid_target(actions[len(receipts)], state):
+                    detail = "Target absent or supporting player. Choose a new face or use a safe stair."
             verified_repair = bool(receipts and receipts[-1]["status"] == "success"
                                    and not state.get("died") and complete(state))
             advanced = repair_progress(before_repair, state, milestone, actions[:len(receipts)] if actions else [])
@@ -302,9 +304,19 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
             elif hint or state.get("died") or (step_limit is not None and steps >= step_limit):
                 pending = None
             else:
-                skipped_keys.add(key)
+                # A prefix can produce only part of a requested stack. Permit a
+                # single continuation if it added material without a failed action.
+                gained = (milestone and milestone["kind"] == "inventory" and
+                          state["inventory"].get(milestone["target"], 0) >
+                          before_repair["inventory"].get(milestone["target"], 0))
+                repeat = (source == "library" and gained and len(receipts) == len(actions)
+                          and receipts[-1]["status"] == "success" and not failure.get("continued"))
+                if not repeat:
+                    skipped_keys.add(key)
                 repair_failures = 0 if advanced else repair_failures + 1
                 pending = dict(failure, last_repair=detail, progress=advanced)
+                if repeat:
+                    pending["continued"] = True
                 if repair_failures >= 2:
                     if not restart("two_failed_repairs"):
                         status = "no_progress_stall"
@@ -419,11 +431,11 @@ def run_strategy(world, planner, goal, step_limit, call_limit, on_update=None, r
                 idle = 0
         delta = {k:state["inventory"].get(k,0)-initial.get(k,0)
                  for k in set(initial)|set(state["inventory"]) if initial.get(k,0)!=state["inventory"].get(k,0)}
+        if (local or (constrained and d["strategy"] == "cave")) and reason == "strategy_budget" and not delta:
+            reason = "no_local_progress"
         history.append(dict(strategy=d,milestone=milestone,exit=reason,detail=detail,steps=steps-first,
                             seconds=round(monotonic()-start,1),origin=start_pos,
                             destination=state.get("position"),inventory_delta=delta))
-        if (local or (constrained and d["strategy"] == "cave")) and reason == "strategy_budget" and not delta:
-            reason = "no_local_progress"
         if hasattr(planner, "repair") and (reason in {
             "blocked", "tool_reserve", "target_absent", "no_local_progress", "risk",
             "goal_progress_review", "time_budget"
